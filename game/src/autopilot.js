@@ -1,82 +1,175 @@
-// TETHERLIGHT — the autopilot that flies the screenshot scenes and the Node
-// playtest. It is not a player aid: it only steers staged shots, by flying the
-// real rules toward the nearest uncharted world or unscanned anomaly, latching
-// the tether when a planet is in reach and letting go to slingshot on.
-import { SHIP } from './config.js';
-import { nearestTetherTarget } from './world.js';
+// The autopilot: a plain, legible flyer that proves the Drift is winnable.
+// It picks one job at a time (refuel, chart a world, scan a glint), steers
+// with a velocity controller, and uses the tether only to bleed speed when
+// it comes in too hot on a world. It never reads the renderer or the input.
 
-const TURN_RATE = 3.4; // radians per second the nose can swing
-const SAMPLE = 1 / 30;
+import { STEP } from './config.js';
 
-/** Where the pilot wants to go: the nearest uncharted world, else the nearest anomaly. */
-export function autopilotTarget(state) {
+function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+function nearest(list, x, y, test) {
   let best = null;
-  let bestDist = Infinity;
-  for (const planet of state.planets) {
-    if (planet.charted) continue;
-    const dist = Math.hypot(planet.x - state.ship.x, planet.y - state.ship.y);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = { x: planet.x, y: planet.y, kind: 'planet', ref: planet };
+  let bestD = Infinity;
+  for (const item of list) {
+    if (test && !test(item)) continue;
+    const d = dist(x, y, item.x, item.y);
+    if (d < bestD) {
+      bestD = d;
+      best = item;
     }
   }
-  if (best && bestDist < 900) return best;
-  for (const anomaly of state.anomalies) {
-    if (anomaly.scanned) continue;
-    const dist = Math.hypot(anomaly.x - state.ship.x, anomaly.y - state.ship.y);
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = { x: anomaly.x, y: anomaly.y, kind: 'anomaly', ref: anomaly };
-    }
-  }
-  return best;
+  return best === null ? null : { item: best, d: bestD };
+}
+
+/** The autopilot's memory: what it is doing, and how long its tether lasts. */
+export function createPilotHold() {
+  return { tetherLeft: 0, time: 0 };
 }
 
 /**
- * One pilot step: turn the nose toward the target, thrust when roughly aligned,
- * latch the tether when a planet is in reach and the skiff is moving, and let
- * go once the slingshot points back toward the target. Returns { thrust, tetherHeld }.
+ * One decision. Returns { thrust: {x, y}, tetherHeld } — the thrust vector's
+ * magnitude is the throttle (0..1) and its direction is where to push.
  */
-export function autopilot(state, hold) {
-  const ship = state.ship;
-  const target = autopilotTarget(state);
-  if (!target) return { thrust: 0, tetherHeld: false };
+export function autopilot(world, hold) {
+  const ship = world.ship;
+  hold.time += STEP;
+  const idle = { thrust: { x: 0, y: 0 }, tetherHeld: false };
+  if (world.over || world.won) return idle;
 
-  // Tether logic: latch when a planet is in range and we are moving fast enough
-  // for the ride to be worth it; release when the tangent points at the target.
-  if (!state.tether) {
-    const planet = nearestTetherTarget(state);
-    const speed = Math.hypot(ship.vx, ship.vy);
-    if (planet && speed > 120 && hold.tetherCooldown <= 0) {
-      hold.tetherHeld = true;
-      hold.tetherUntil = state.time + 1.4;
-      return { thrust: 0, tetherHeld: true };
+  // Pick the job: fuel first, then the nearest uncharted world, glints on
+  // the way, and the station when the tanks are dry and no pod is close.
+  let job = null;
+  if (world.fuel < 55) {
+    const pod = nearest(world.pods, ship.x, ship.y, (p) => !p.taken);
+    if (pod && pod.d < 1200) {
+      job = { kind: 'pod', x: pod.item.x, y: pod.item.y };
+    } else {
+      job = { kind: 'station', x: world.station.x, y: world.station.y };
     }
-    hold.tetherHeld = false;
-  } else {
-    if (state.time >= hold.tetherUntil) {
-      hold.tetherHeld = false;
-      hold.tetherCooldown = 2.5;
-      return { thrust: 0, tetherHeld: false };
-    }
-    return { thrust: 0, tetherHeld: true };
   }
-  hold.tetherCooldown = Math.max(0, hold.tetherCooldown - SAMPLE);
+  if (!job && world.fuel < 75) {
+    const pod = nearest(world.pods, ship.x, ship.y, (p) => !p.taken);
+    if (pod && pod.d < 300) job = { kind: 'pod', x: pod.item.x, y: pod.item.y };
+  }
+  if (!job) {
+    const glint = nearest(world.anomalies, ship.x, ship.y, (a) => !a.scanned);
+    if (glint && glint.d < 260) {
+      job = { kind: 'anomaly', x: glint.item.x, y: glint.item.y };
+    }
+  }
+  if (!job) {
+    const planet = nearest(world.planets, ship.x, ship.y, (p) => !p.charted);
+    if (planet) {
+      job = { kind: 'planet', planet: planet.item, d: planet.d };
+    }
+  }
+  if (!job) {
+    const glint = nearest(world.anomalies, ship.x, ship.y, (a) => !a.scanned);
+    if (glint) job = { kind: 'anomaly', x: glint.item.x, y: glint.item.y };
+  }
+  if (!job) {
+    job = { kind: 'station', x: world.station.x, y: world.station.y };
+  }
 
-  // Steer: turn the nose toward the target, thrust when aligned and slow enough.
-  const wantAngle = Math.atan2(target.y - ship.y, target.x - ship.x);
-  let diff = wantAngle - ship.angle;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-  const turn = Math.max(-TURN_RATE * SAMPLE, Math.min(TURN_RATE * SAMPLE, diff));
-  ship.angle += turn;
+  // Desired velocity for the job.
+  let wantX = 0;
+  let wantY = 0;
+  if (job.kind === 'planet') {
+    const p = job.planet;
+    const d = dist(ship.x, ship.y, p.x, p.y);
+    if (d < p.surveyRadius - 10) {
+      // Inside the ring: hold station on the ring, against the world's pull.
+      const nx = (ship.x - p.x) / (d || 1);
+      const ny = (ship.y - p.y) / (d || 1);
+      const holdX = p.x + nx * (p.radius + 55);
+      const holdY = p.y + ny * (p.radius + 55);
+      wantX = (holdX - ship.x) * 1.5;
+      wantY = (holdY - ship.y) * 1.5;
+      const m = Math.hypot(wantX, wantY);
+      if (m > 50) {
+        wantX *= 50 / m;
+        wantY *= 50 / m;
+      }
+    } else {
+      const speed = Math.max(70, Math.min(240, d * 0.45));
+      wantX = ((p.x - ship.x) / d) * speed;
+      wantY = ((p.y - ship.y) / d) * speed;
+    }
+  } else if (job.kind === 'anomaly') {
+    const d = dist(ship.x, ship.y, job.x, job.y);
+    if (d < 70) {
+      wantX = 0;
+      wantY = 0;
+    } else {
+      const speed = Math.max(50, Math.min(130, d * 0.5));
+      wantX = ((job.x - ship.x) / d) * speed;
+      wantY = ((job.y - ship.y) / d) * speed;
+    }
+  } else if (job.kind === 'pod') {
+    const d = dist(ship.x, ship.y, job.x, job.y);
+    const speed = Math.max(60, Math.min(220, d * 0.5));
+    wantX = ((job.x - ship.x) / d) * speed;
+    wantY = ((job.y - ship.y) / d) * speed;
+  } else {
+    // Station: close in, then sit still while the tanks fill.
+    const d = dist(ship.x, ship.y, job.x, job.y);
+    if (d < 110 && world.fuel < 90) {
+      wantX = 0;
+      wantY = 0;
+    } else {
+      const speed = Math.max(40, Math.min(180, d * 0.4));
+      wantX = ((job.x - ship.x) / d) * speed;
+      wantY = ((job.y - ship.y) / d) * speed;
+    }
+  }
+
+  // Rocks: push the desired velocity away from anything close.
+  for (const rock of world.rocks) {
+    const d = dist(ship.x, ship.y, rock.x, rock.y);
+    if (d < 160) {
+      const away = (160 - d) * 1.5;
+      const nx = (ship.x - rock.x) / (d || 1);
+      const ny = (ship.y - rock.y) / (d || 1);
+      wantX += nx * away;
+      wantY += ny * away;
+    }
+  }
+
+  // Velocity controller: thrust toward the velocity we want.
+  const errX = wantX - ship.vx;
+  const errY = wantY - ship.vy;
+  const err = Math.hypot(errX, errY);
+  let thrust = { x: 0, y: 0 };
+  if (err > 1) {
+    const mag = Math.min(1, err / 130);
+    thrust = { x: (errX / err) * mag, y: (errY / err) * mag };
+  }
+
+  // Tether: only as a brake, coming in hot on the world we are charting.
+  let tetherHeld = false;
   const speed = Math.hypot(ship.vx, ship.vy);
-  const aligned = Math.abs(diff) < 0.35;
-  const thrust = aligned && speed < SHIP.maxSpeed * 0.75 && state.fuel > 5 ? 1 : 0;
-  return { thrust, tetherHeld: false };
-}
+  if (hold.tetherLeft > 0) {
+    tetherHeld = true;
+    hold.tetherLeft -= STEP;
+  } else if (
+    job.kind === 'planet'
+    && speed > 200
+    && job.d < 450
+    && world.fuel >= 60
+  ) {
+    const p = job.planet;
+    const d = dist(ship.x, ship.y, p.x, p.y);
+    const vx = ship.vx / (speed || 1);
+    const vy = ship.vy / (speed || 1);
+    const toward = ((p.x - ship.x) / (d || 1)) * vx + ((p.y - ship.y) / (d || 1)) * vy;
+    if (toward > 0.5) {
+      tetherHeld = true;
+      hold.tetherLeft = 1.0;
+    }
+  }
+  if (speed < 90) hold.tetherLeft = 0;
 
-/** Fresh pilot memory. */
-export function createPilotHold() {
-  return { tetherHeld: false, tetherUntil: 0, tetherCooldown: 0 };
+  return { thrust, tetherHeld };
 }

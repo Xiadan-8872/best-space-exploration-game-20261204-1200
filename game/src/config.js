@@ -1,71 +1,134 @@
-// TETHERLIGHT — every tuning number in one file, so the world, the renderer
-// and the autopilot all read the same truth and balancing is a single edit.
+// TETHERLIGHT tuning: every number the simulation and the renderer share.
+// One place to change the feel of the game; nothing here reads the network.
+
+/** Fixed simulation step, seconds. The autopilot and the live loop both step by this. */
 export const STEP = 1 / 60;
-export const WORLD_RADIUS = 3400;
-export const BEST_KEY = 'tetherlight-best';
 
-// The survey skiff. Thrust is the only thing that costs fuel; the tether is
-// free, which is what makes every route a decision about fuel, time and nerve.
-export const SHIP = {
-  radius: 13,
-  thrust: 260,
-  maxSpeed: 460,
-  fuelMax: 100,
-  fuelBurn: 5.5, // fuel per second of thrust
-  hullMax: 100,
-  tetherRange: 560,
-  scanSlow: 0.55, // speed multiplier while a scan is running
+/** The Drift is a disk of this radius (world units) around Beaconhome. */
+export const WORLD_RADIUS = 2800;
+/** How far out a rock may drift before it wraps to the far side. */
+export const ROCK_BOUND = 2900;
+
+/** Ship collision radius. */
+export const SHIP_RADIUS = 12;
+/** Thrust acceleration at full throttle, units / s^2. */
+export const THRUST_ACCEL = 260;
+/** Soft speed cap; above this the light drag bites harder. */
+export const MAX_SPEED = 460;
+
+/** Fuel. */
+export const FUEL_MAX = 100;
+export const FUEL_START = 100;
+/** Fuel burned per second at full thrust. The tether costs nothing. */
+export const FUEL_BURN = 3;
+/** Fuel a scooped pod gives. */
+export const FUEL_POD_VALUE = 25;
+/** Refuel rate while docked close to Beaconhome, per second. */
+export const STATION_REFUEL_RATE = 40;
+/** Distance from Beaconhome inside which refuelling runs. */
+export const STATION_RADIUS = 130;
+
+/** Hull. */
+export const HULL_MAX = 100;
+export const HULL_START = 100;
+/** Hull lost on one rock strike. */
+export const ROCK_DAMAGE = 12;
+/** Seconds of invulnerability after a strike (the red flash). */
+export const HIT_GRACE = 1.0;
+
+/** The gravity tether. */
+export const TETHER_RANGE = 700;
+/** Closest a tether may hold the skiff to a planet's centre. */
+export const TETHER_MIN_LENGTH = 90;
+
+/** Surveying a world: seconds inside its dashed ring to chart it. */
+export const SURVEY_TIME = 4;
+/** Scanning an anomaly: seconds close to its glint to scan it. */
+export const SCAN_TIME = 1.2;
+/** How close the skiff must be to scan an anomaly. */
+export const SCAN_RANGE = 80;
+/** How close to a pod to scoop it. */
+export const POD_RANGE = 42;
+
+/** Scoring. */
+export const CHART_SCORE = 100;
+export const SCAN_SCORE = 25;
+export const POD_SCORE = 5;
+/** Win bonus: a fast chart of the Drift pays more. */
+export const WIN_BONUS_BASE = 600;
+export const WIN_BONUS_PER_DAY = 5;
+export const WIN_BONUS_MIN = 100;
+/** One mission day is this many seconds of flight. */
+export const DAY_SECONDS = 120;
+
+/** Stranded rule: out of fuel, slow, and no refuel within this distance. */
+export const RESCUE_RANGE = 400;
+export const STRANDED_SPEED = 40;
+/** Out of fuel past this distance from Beaconhome, the Drift has let go. */
+export const LOST_RADIUS = 3200;
+
+/** The eight worlds, in the order they are laid out. Nyx wears the ring. */
+export const PLANET_NAMES = ['Nyx', 'Ilyra', 'Kora', 'Vela', 'Ostra', 'Mirell', 'Thess', 'Brume'];
+/** One-line stories told when a world is charted. */
+export const PLANET_BLURBS = {
+  Nyx: 'a ringed giant, its shepherd moons still counting',
+  Ilyra: 'a tide-locked ocean world, one face forever noon',
+  Kora: 'a desert of glass dunes that sing at dusk',
+  Vela: 'a storm world, lightning stitched through violet cloud',
+  Ostra: 'an iceball with a black sea under the frost',
+  Mirell: 'a jungle world, green all the way down',
+  Thess: 'a foundry world, cooling slag seas and dead furnaces',
+  Brume: 'a fog world, nothing solid above the cloud deck',
+};
+/** The five anomaly kinds, eight of each, forty in all. */
+export const ANOMALY_KINDS = ['beacon', 'wreck', 'monolith', 'shard', 'cache'];
+export const ANOMALY_LABELS = {
+  beacon: 'derelict beacon',
+  wreck: 'wreck',
+  monolith: 'monolith',
+  shard: 'comet shard',
+  cache: 'supply cache',
+};
+/** Log lines when an anomaly is scanned. */
+export const ANOMALY_FLAVOR = {
+  beacon: [
+    'Derelict beacon: still broadcasting a landing hymn nobody wrote',
+    'Derelict beacon: its log ends mid-sentence, three centuries ago',
+    'Derelict beacon: a dead lighthouse, lens polished by dust',
+  ],
+  wreck: [
+    'Wreck: a freighter split clean, cargo still frozen in the hold',
+    'Wreck: hull number matches a ship lost on the first Drift run',
+    'Wreck: someone welded a garden into the airlock',
+  ],
+  monolith: [
+    'Monolith: older than the Drift, warm to the touch, silent',
+    'Monolith: it hums at a frequency the ship swears it knows',
+    'Monolith: star charts etched on its face, none of them ours',
+  ],
+  shard: [
+    'Comet shard: ice older than the sun, flecked with gold',
+    'Comet shard: it outgasses in perfect spirals',
+    'Comet shard: a frozen ocean, one thimbleful at a time',
+  ],
+  cache: [
+    'Supply cache: rations, cells and a note — "for whoever comes next"',
+    'Supply cache: sealed tight, manifest intact, owner long gone',
+    'Supply cache: salvage +10, and a photograph of a green world',
+  ],
 };
 
-// Gravity: Hearthstar and every world pull. Softened and capped so no path
-// ever accelerates off to infinity.
-export const GRAVITY = {
-  starMu: 52000,
-  planetMu: 5200,
-  softening: 90,
-  maxPull: 420,
+/** Render palette. */
+export const COLORS = {
+  space: '#05070f',
+  star: '#cfe3ff',
+  hud: '#d7e6ff',
+  hudDim: '#8fa3c8',
+  accent: '#7fe7ff',
+  tether: '#8ff5ff',
+  fuel: '#5ee08a',
+  hull: '#ff9d5c',
+  warn: '#ff5c5c',
+  station: '#ffe9a8',
+  pod: '#7dff9e',
 };
-
-// Surveys: hold inside a world's ring (or near an anomaly) and the scan runs.
-export const SCAN = {
-  planetSeconds: 1.4,
-  anomalySeconds: 0.9,
-  planetRing: 150, // extra reach beyond the planet's drawn radius
-  anomalyRadius: 110,
-};
-
-// Pickups and hazards.
-export const PODS = { count: 6, fuel: 30, radius: 26 };
-export const ROCKS = { count: 14, damage: 12, minRadius: 16, maxRadius: 34 };
-export const STATION = { refuelPerSecond: 14, radius: 170 };
-
-// The mission clock: one mission day per 24 seconds of flight.
-export const DAY_SECONDS = 24;
-
-// The eight worlds of the Drift, in orbit order out from Hearthstar. Each one
-// is a place: a colour, a size, rings or none, and a line for the log.
-export const PLANETS = [
-  { name: 'Vess', color: '#e8b34b', dark: '#8a6420', radius: 46, orbit: 520, speed: 0.055, angle: 0.6, ring: false, blurb: 'amber dunes, wind-carved' },
-  { name: 'Kora', color: '#7ec8e3', dark: '#2e6b84', radius: 58, orbit: 820, speed: 0.042, angle: 2.4, ring: false, blurb: 'shallow seas, coral reefs' },
-  { name: 'Tarn', color: '#c96a5a', dark: '#7a3226', radius: 40, orbit: 1120, speed: 0.033, angle: 4.1, ring: true, blurb: 'rust canyons, old riverbeds' },
-  { name: 'Ilyra', color: '#9fe08a', dark: '#4d7a35', radius: 64, orbit: 1460, speed: 0.026, angle: 1.2, ring: false, blurb: 'greenhouse jungles, spore rain' },
-  { name: 'Solm', color: '#e3e3e3', dark: '#8f8f8f', radius: 34, orbit: 1780, speed: 0.021, angle: 5.3, ring: false, blurb: 'airless, cratered, quiet' },
-  { name: 'Nyx', color: '#8a7ee3', dark: '#463a8f', radius: 72, orbit: 2140, speed: 0.017, angle: 3.0, ring: true, blurb: 'violet storms, lightning seas' },
-  { name: 'Pell', color: '#e38a7e', dark: '#8f4a3a', radius: 50, orbit: 2520, speed: 0.014, angle: 0.2, ring: false, blurb: 'ice volcanoes, sulphur snow' },
-  { name: 'Ostro', color: '#6ad0c0', dark: '#2f7a6e', radius: 60, orbit: 2920, speed: 0.011, angle: 4.7, ring: true, blurb: 'methane lakes, slow tides' },
-];
-
-// The forty anomalies: five kinds, eight of each, scattered through the Drift.
-// Each kind pays different salvage and data, and each has its own log line.
-export const ANOMALY_KINDS = [
-  { kind: 'beacon', label: 'Derelict beacon', color: '#ffd76a', salvage: 6, data: 4, blurb: 'still blinking its old call-sign' },
-  { kind: 'wreck', label: 'Wreck', color: '#d8d8d8', salvage: 12, data: 2, blurb: 'hull plates, cold for a century' },
-  { kind: 'monolith', label: 'Monolith', color: '#b78ae3', salvage: 2, data: 14, blurb: 'geometry that should not hold together' },
-  { kind: 'comet', label: 'Comet shard', color: '#8ad8e3', salvage: 8, data: 6, blurb: 'frozen volatiles, older than the star' },
-  { kind: 'cache', label: 'Supply cache', color: '#9fe08a', salvage: 10, data: 8, blurb: 'someone left this here on purpose' },
-];
-export const ANOMALIES_PER_KIND = 8;
-
-// Canvas and camera.
-export const VIEW = { width: 1280, height: 720 };
-export const CAMERA = { zoom: 1, smooth: 6 };

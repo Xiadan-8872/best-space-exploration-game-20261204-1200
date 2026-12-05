@@ -1,107 +1,86 @@
-// TETHERLIGHT — synthesized sound, no audio files. A few short WebAudio blips:
-// tether latch, release whoosh, scan tick, discovery chime, rock hit, win arpeggio.
-// Everything is guarded: no gesture yet, or no AudioContext, means silence.
+// Synthesized sound, no audio files: a few oscillator blips for scans,
+// charts, pickups, hits and the tether. The context is created lazily on the
+// first gesture and every call is a no-op when there is none, so headless
+// runs and muted play never throw.
+
 export function createAudio() {
-  let context = null;
-  let muted = false;
-  let hum = null;
+  const audio = {
+    ctx: null,
+    master: null,
+    muted: false,
 
-  function ensure() {
-    if (context) return context;
-    try {
-      const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return null;
-      context = new AudioContext();
-    } catch {
-      context = null;
-    }
-    return context;
-  }
+    /** Create the context on a user gesture; safe to call any time. */
+    ensure() {
+      if (audio.ctx) {
+        if (audio.ctx.state === 'suspended') audio.ctx.resume().catch(() => {});
+        return;
+      }
+      try {
+        const Ctor = window.AudioContext || window.webkitAudioContext;
+        if (!Ctor) return;
+        audio.ctx = new Ctor();
+        audio.master = audio.ctx.createGain();
+        audio.master.gain.value = 0.4;
+        audio.master.connect(audio.ctx.destination);
+      } catch {
+        audio.ctx = null;
+        audio.master = null;
+      }
+    },
 
-  function blip(frequency, seconds, type = 'sine', gain = 0.12, slideTo = null) {
-    if (muted) return;
-    const ctx = ensure();
-    if (!ctx || ctx.state === 'suspended') return;
-    try {
-      const oscillator = ctx.createOscillator();
-      const amp = ctx.createGain();
-      oscillator.type = type;
-      oscillator.frequency.setValueAtTime(frequency, ctx.currentTime);
-      if (slideTo !== null) oscillator.frequency.exponentialRampToValueAtTime(slideTo, ctx.currentTime + seconds);
-      amp.gain.setValueAtTime(gain, ctx.currentTime);
-      amp.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + seconds);
-      oscillator.connect(amp);
-      amp.connect(ctx.destination);
-      oscillator.start();
-      oscillator.stop(ctx.currentTime + seconds + 0.02);
-    } catch {
-      // Sound is garnish; a failure never breaks the game.
-    }
-  }
+    setMuted(muted) {
+      audio.muted = muted;
+      if (audio.master) audio.master.gain.value = muted ? 0 : 0.4;
+    },
 
-  return {
-    get muted() {
-      return muted;
+    /** One short tone: frequency, seconds, wave, volume, optional slide. */
+    tone(freq, dur, type, vol, slideTo) {
+      if (!audio.ctx || !audio.master || audio.muted) return;
+      try {
+        const now = audio.ctx.currentTime;
+        const osc = audio.ctx.createOscillator();
+        const gain = audio.ctx.createGain();
+        osc.type = type || 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
+        gain.gain.setValueAtTime(0, now);
+        gain.gain.linearRampToValueAtTime(vol || 0.2, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        osc.connect(gain);
+        gain.connect(audio.master);
+        osc.start(now);
+        osc.stop(now + dur + 0.05);
+      } catch {
+        // Sound is garnish; a failed blip never breaks the game.
+      }
     },
-    toggleMute() {
-      muted = !muted;
-      if (muted) this.stopHum();
-      return muted;
-    },
-    unlock() {
-      ensure();
-    },
-    tether() {
-      blip(220, 0.12, 'triangle', 0.14, 440);
-    },
-    release() {
-      blip(520, 0.22, 'sine', 0.1, 180);
-    },
-    scanTick() {
-      blip(880, 0.05, 'square', 0.04);
-    },
-    discover() {
-      blip(660, 0.1, 'sine', 0.12);
-      setTimeout(() => blip(990, 0.16, 'sine', 0.12), 90);
+
+    scan() {
+      audio.tone(880, 0.12, 'sine', 0.16, 1320);
     },
     chart() {
-      [523, 659, 784].forEach((freq, i) => setTimeout(() => blip(freq, 0.18, 'sine', 0.12), i * 110));
+      audio.tone(523, 0.14, 'triangle', 0.2);
+      setTimeout(() => audio.tone(659, 0.14, 'triangle', 0.2), 90);
+      setTimeout(() => audio.tone(784, 0.22, 'triangle', 0.22), 180);
+    },
+    pickup() {
+      audio.tone(660, 0.09, 'sine', 0.16, 990);
     },
     hit() {
-      blip(140, 0.25, 'sawtooth', 0.16, 60);
+      audio.tone(120, 0.25, 'square', 0.22, 55);
     },
-    pod() {
-      blip(740, 0.1, 'triangle', 0.1, 980);
+    tether() {
+      audio.tone(220, 0.1, 'triangle', 0.14, 330);
     },
     win() {
-      [523, 659, 784, 1046].forEach((freq, i) => setTimeout(() => blip(freq, 0.3, 'sine', 0.12), i * 140));
+      [523, 659, 784, 1047].forEach((f, i) => {
+        setTimeout(() => audio.tone(f, 0.3, 'triangle', 0.2), i * 110);
+      });
     },
-    startHum() {
-      if (muted) return;
-      const ctx = ensure();
-      if (!ctx || hum) return;
-      try {
-        const oscillator = ctx.createOscillator();
-        const amp = ctx.createGain();
-        oscillator.type = 'sawtooth';
-        oscillator.frequency.setValueAtTime(52, ctx.currentTime);
-        amp.gain.setValueAtTime(0.03, ctx.currentTime);
-        oscillator.connect(amp);
-        amp.connect(ctx.destination);
-        oscillator.start();
-        hum = { oscillator, amp };
-      } catch {
-        hum = null;
-      }
-    },
-    stopHum() {
-      if (!hum) return;
-      try {
-        hum.oscillator.stop();
-      } catch {
-        // Already stopped.
-      }
-      hum = null;
+    lose() {
+      audio.tone(392, 0.3, 'sawtooth', 0.12, 196);
+      setTimeout(() => audio.tone(262, 0.45, 'sawtooth', 0.12, 131), 220);
     },
   };
+  return audio;
 }

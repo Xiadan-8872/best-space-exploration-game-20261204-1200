@@ -1,162 +1,203 @@
-// TETHERLIGHT — boot and the one loop: input is read every frame, the world
-// advances in fixed 1/60 s steps, and the renderer paints what is there. The
-// game moves between five screens: title, play, paused, game over and mission
-// complete.
-//
-// ?seed=N fixes the Drift. ?shot=cover|play|scan|end (with &seed=N) stages that
-// scene instead of running the loop, paints it twice and sets window.__shotReady
-// for a screenshot.
-import { BEST_KEY, SHIP, STEP } from './config.js';
+// TETHERLIGHT's front door: the title screen, the fixed-step loop, the
+// camera, and the staged screenshot scenes. The simulation lives in world.js;
+// this file only drives it, draws it, and listens to the player.
+
 import { createRandom } from './random.js';
-import {
-  EVENT_CHART, EVENT_HIT, EVENT_OVER, EVENT_POD, EVENT_RELEASE, EVENT_SCAN,
-  EVENT_TETHER, EVENT_WIN, createWorld, nearestTetherTarget,
-  resetWorld, stepWorld,
-} from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, createInput } from './input.js';
+import { STEP } from './config.js';
+import { createWorld, missionDays, stepWorld } from './world.js';
+import { attachInput, createInput, takePressed, tetherHeld, thrustFromKeys } from './input.js';
 import { createAudio } from './audio.js';
-import { SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN, createRenderer } from './render.js';
-import { stageShot } from './shots.js';
-
-const MAX_FRAME = 0.25;
-const TURN_RATE = 3.6; // radians per second the nose can swing
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+import { render } from './render.js';
+import { setupShot } from './shots.js';
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const state = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const statusEl = document.getElementById('status');
+const ctx = canvas.getContext('2d');
+
+const params = new URLSearchParams(window.location.search);
+const seed = Number(params.get('seed') || 7) || 7;
+const shotName = params.get('shot');
+
+const input = createInput();
+attachInput(input, canvas);
 const audio = createAudio();
+window.addEventListener('pointerdown', () => audio.ensure(), { once: true });
+window.addEventListener('keydown', () => audio.ensure(), { once: true });
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+let world = createWorld(createRandom(seed));
+let mode = 'title';
+let camX = 0;
+let camY = 0;
+let zoom = 0.9;
+let lastStatus = '';
+let lastStatusAt = 0;
+
+if (shotName) {
+  setupShot(world, shotName);
+  mode = 'shot';
+  camX = world.ship.x;
+  camY = world.ship.y;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.round(w * dpr));
+  canvas.height = Math.max(1, Math.round(h * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+function restart() {
+  world = createWorld(createRandom(seed));
+  mode = 'playing';
+  camX = world.ship.x;
+  camY = world.ship.y;
+  setStatus('TETHERLIGHT: launched again from Beaconhome.');
 }
 
-function runShot(name) {
-  const scene = stageShot(name, state);
-  renderer.snapCamera(state);
-  let painted = 0;
-  function paint() {
-    const tetherRange = state.tether ? null : nearestTetherTarget(state);
-    renderer.draw(state, scene.screen, scene.best, tetherRange);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+function setStatus(text) {
+  if (text === lastStatus) return;
+  lastStatus = text;
+  if (statusEl) statusEl.textContent = text;
 }
 
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let lastScanTick = 0;
+function statusSummary() {
+  return `TETHERLIGHT: charted ${world.charted} of 8 worlds, scanned ${world.scanned} of 40 anomalies, ` +
+    `fuel ${Math.round(world.fuel)}, hull ${Math.round(world.hull)}, score ${world.score}.`;
+}
 
-  function announce(message) {
-    status.textContent = message;
-  }
+let prevCharted = world.charted;
+let prevScanned = world.scanned;
+let prevSalvage = world.salvage;
+let prevHull = world.hull;
+let prevTether = false;
 
-  function startGame() {
-    resetWorld(state, createRandom(seed));
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    audio.unlock();
-    announce('Playing. Chart all 8 worlds.');
-  }
+function playEventSounds() {
+  if (world.charted > prevCharted) audio.chart();
+  if (world.scanned > prevScanned) audio.scan();
+  if (world.salvage > prevSalvage) audio.pickup();
+  if (world.hull < prevHull) audio.hit();
+  if (world.tether && !prevTether) audio.tether();
+  prevCharted = world.charted;
+  prevScanned = world.scanned;
+  prevSalvage = world.salvage;
+  prevHull = world.hull;
+  prevTether = !!world.tether;
+}
 
-  function playEvents(events) {
-    if (events & EVENT_TETHER) audio.tether();
-    if (events & EVENT_RELEASE) audio.release();
-    if (events & EVENT_SCAN) audio.discover();
-    if (events & EVENT_CHART) audio.chart();
-    if (events & EVENT_HIT) audio.hit();
-    if (events & EVENT_POD) audio.pod();
-    if (events & EVENT_WIN) audio.win();
-    if (events & EVENT_OVER) announce(`Game over. ${state.overReason}`);
-    if (events & EVENT_WIN) announce(`Mission complete! Score ${state.score}.`);
-  }
+let last = performance.now();
+let acc = 0;
+let frames = 0;
 
-  function frame(now) {
-    const elapsed = Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    const actions = input.pollActions();
-    for (const action of actions) {
-      if (action === ACTION_MUTE) {
-        const muted = audio.toggleMute();
-        announce(muted ? 'Sound off.' : 'Sound on.');
-      } else if (action === ACTION_RESTART && screen !== SCREEN_TITLE) {
-        startGame();
-      } else if (action === ACTION_PAUSE && (screen === SCREEN_PLAY || screen === SCREEN_PAUSED)) {
-        screen = screen === SCREEN_PLAY ? SCREEN_PAUSED : SCREEN_PLAY;
-        announce(screen === SCREEN_PAUSED ? 'Paused.' : 'Playing.');
-      } else if (action === ACTION_CONFIRM && screen === SCREEN_TITLE) {
-        startGame();
-      }
-    }
-
-    if (screen === SCREEN_PLAY) {
-      const held = input.pollHeld();
-      // The nose swings toward the steering input; thrust is along the nose.
-      state.ship.angle += held.steer * TURN_RATE * elapsed;
-      accumulator += elapsed;
-      while (accumulator >= STEP) {
-        accumulator -= STEP;
-        const events = stepWorld(state, STEP, held.thrust, held.tetherHeld);
-        playEvents(events);
-        if (state.scan && state.time - lastScanTick > 0.3) {
-          lastScanTick = state.time;
-          audio.scanTick();
-        }
-        if (state.over || state.won) break;
-      }
-      if (state.ship.thrusting) audio.startHum();
-      else audio.stopHum();
-      if (state.over) {
-        screen = SCREEN_OVER;
-        audio.stopHum();
-        if (state.score > best) {
-          best = state.score;
-          saveBest(best);
-        }
-      } else if (state.won) {
-        screen = SCREEN_WIN;
-        audio.stopHum();
-        if (state.score > best) {
-          best = state.score;
-          saveBest(best);
-        }
-      }
-    }
-
-    const tetherRange = state.tether || screen !== SCREEN_PLAY ? null : nearestTetherTarget(state);
-    renderer.draw(state, screen, best, tetherRange);
-    requestAnimationFrame(frame);
-  }
-
-  // Clicking the title screen launches, too.
-  canvas.addEventListener('pointerdown', () => {
-    if (screen === SCREEN_TITLE) startGame();
-  });
+function frame(now) {
   requestAnimationFrame(frame);
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+  last = now;
+  const time = now / 1000;
+  frames += 1;
+
+  // Edge-triggered keys, consumed once per frame.
+  const pressed = takePressed(input);
+  if (pressed.includes('KeyM')) {
+    audio.setMuted(!audio.muted);
+  }
+  if (pressed.includes('KeyR')) {
+    restart();
+  }
+
+  if (mode === 'shot') {
+    render(ctx, world, {
+      w: canvas.clientWidth,
+      h: canvas.clientHeight,
+      camX,
+      camY,
+      zoom,
+      mode: world.won ? 'won' : 'playing',
+      time,
+      days: missionDays(world),
+      muted: audio.muted,
+    });
+    setStatus(`TETHERLIGHT staged scene: ${shotName}.`);
+    if (frames >= 2) window.__shotReady = true;
+    return;
+  }
+
+  if (mode === 'title') {
+    if (pressed.includes('Space') || pressed.includes('Enter') || pressed.includes('MouseDown')) {
+      audio.ensure();
+      mode = 'playing';
+    }
+    camX = world.station.x + 120 * Math.sin(time * 0.05);
+    camY = world.station.y + 80 * Math.cos(time * 0.04);
+    render(ctx, world, {
+      w: canvas.clientWidth,
+      h: canvas.clientHeight,
+      camX,
+      camY,
+      zoom,
+      mode: 'title',
+      time,
+      days: 0,
+      muted: audio.muted,
+    });
+    setStatus('TETHERLIGHT: press Space to launch from Beaconhome.');
+    if (frames >= 2) window.__shotReady = true;
+    return;
+  }
+
+  if (mode === 'playing' && pressed.includes('KeyP')) {
+    mode = 'paused';
+  } else if (mode === 'paused' && pressed.includes('KeyP')) {
+    mode = 'playing';
+  }
+
+  if (mode === 'playing') {
+    acc += dt;
+    let steps = 0;
+    while (acc >= STEP && steps < 5) {
+      const thrust = thrustFromKeys(input);
+      stepWorld(world, STEP, thrust, tetherHeld(input));
+      acc -= STEP;
+      steps += 1;
+    }
+    if (steps === 5) acc = 0;
+    playEventSounds();
+    if (world.won) {
+      mode = 'won';
+      audio.win();
+      setStatus(`TETHERLIGHT: the Drift is charted. Final score ${world.score}.`);
+    } else if (world.over) {
+      mode = 'over';
+      audio.lose();
+      setStatus(`TETHERLIGHT: mission lost — ${world.overReason} Score ${world.score}.`);
+    }
+  }
+
+  // Camera eases after the skiff.
+  const follow = 1 - Math.exp(-3 * dt);
+  camX += (world.ship.x - camX) * follow;
+  camY += (world.ship.y - camY) * follow;
+
+  render(ctx, world, {
+    w: canvas.clientWidth,
+    h: canvas.clientHeight,
+    camX,
+    camY,
+    zoom,
+    mode,
+    time,
+    days: missionDays(world),
+    muted: audio.muted,
+  });
+
+  if (mode === 'playing' && now - lastStatusAt > 500) {
+    lastStatusAt = now;
+    setStatus(statusSummary());
+  }
+  if (frames >= 2) window.__shotReady = true;
 }
 
-if (shot) runShot(shot);
-else runGame();
+requestAnimationFrame(frame);
